@@ -206,6 +206,8 @@ export default function App() {
   const [session, setSession] = useState(null)
   const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const loadId = useRef(0)
   const [online, setOnline] = useState(navigator.onLine)
   const [toast, setToast] = useState(null)
   const [modal, setModal] = useState(null)
@@ -218,7 +220,7 @@ export default function App() {
   const importRef = useRef(null)
   const draggedEntryRef = useRef(null)
   const notify = useCallback((message, type = 'success') => { setToast({ message, type }); window.setTimeout(() => setToast(null), 3200) }, [])
-  const editable = Boolean(session && online && cloudConfigured)
+  const editable = Boolean(session && online && cloudConfigured && !loading && !loadFailed)
 
   const loadProfile = useCallback(async currentSession => {
     if (!currentSession) { setProfile(null); return }
@@ -226,15 +228,39 @@ export default function App() {
     setProfile(data || null)
   }, [])
   const loadContent = useCallback(async () => {
-    if (!cloudConfigured || !online) { setCategories(seed.categories); setEntries(seed.entries); setLoading(false); return }
-    const [c, e] = await Promise.all([
-      supabase.from('categories').select('*').is('deleted_at', null).order('sort_order'),
-      supabase.from('entries').select('*').is('deleted_at', null).order('sort_order')
-    ])
-    if (c.error || e.error) notify((c.error || e.error).message, 'error')
-    else { setCategories(c.data || []); setEntries(e.data || []) }
-    setLoading(false)
-  }, [online, notify])
+    const id = ++loadId.current
+    if (!cloudConfigured || !online) {
+      setCategories(online ? seed.categories : [])
+      setEntries(online ? seed.entries : [])
+      setLoading(false)
+      setLoadFailed(false)
+      return
+    }
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 15000)
+    try {
+      const [c, e] = await Promise.all([
+        supabase.from('categories').select('*').is('deleted_at', null).order('sort_order').abortSignal(controller.signal),
+        supabase.from('entries').select('*').is('deleted_at', null).order('sort_order').abortSignal(controller.signal)
+      ])
+      if (id !== loadId.current) return
+      if (c.error || e.error) throw c.error || e.error
+      setCategories(c.data || [])
+      setEntries(e.data || [])
+      setLoadFailed(false)
+    } catch {
+      if (id === loadId.current) setLoadFailed(true)
+    } finally {
+      window.clearTimeout(timeout)
+      if (id === loadId.current) setLoading(false)
+    }
+  }, [online])
+
+  useEffect(() => {
+    if (!online || !loadFailed) return
+    const retry = window.setInterval(loadContent, 30000)
+    return () => window.clearInterval(retry)
+  }, [online, loadFailed, loadContent])
 
   useEffect(() => {
     const up = () => { setOnline(true); notify('网络已恢复') }
@@ -334,8 +360,9 @@ export default function App() {
     <div className="ambient" />
     <main>
       <header className="hero">
-        <div><p className="eyebrow">PIXPLORY · AI WORK INDEX</p><h1>Pixplory AI 工作索引</h1><p className="subtitle">面向智能时代的研究与创造工具箱</p><div className="status-row">{!online ? <span className="status danger"><WifiOff />离线，只读数据已隐藏</span> : !cloudConfigured ? <span className="status warning">尚未配置 Supabase · 当前显示迁移预览</span> : <span className="status">云端实时同步</span>}{profile && <span className="member"><UserRound />{profile.display_name} · {profile.role === 'admin' ? '管理员' : '成员'}</span>}</div></div>
+        <div><p className="eyebrow">PIXPLORY · AI WORK INDEX</p><h1>Pixplory AI 工作索引</h1><p className="subtitle">面向智能时代的研究与创造工具箱</p><div className="status-row">{!online ? <span className="status danger"><WifiOff />离线，只读数据已隐藏</span> : !cloudConfigured ? <span className="status warning">尚未配置 Supabase · 当前显示迁移预览</span> : loadFailed ? <span className="status danger" role="alert">云端内容加载失败，每 30 秒自动重试</span> : <span className="status">{loading ? '正在连接云端…' : '云端实时同步'}</span>}{profile && <span className="member"><UserRound />{profile.display_name} · {profile.role === 'admin' ? '管理员' : '成员'}</span>}</div></div>
         <div className="toolbar">
+          {online && loadFailed && <button onClick={loadContent}>立即重试</button>}
           <button onClick={install}><AppWindow />安装桌面版</button>
           {session && <button onClick={() => setModal({ type: 'history' })}><History />版本历史</button>}
           {profile?.role === 'admin' && <><button onClick={exportJson}><Download />备份</button><input ref={importRef} hidden type="file" accept=".json,application/json" onChange={importJson} /><button onClick={() => importRef.current?.click()}><Upload />导入</button></>}
